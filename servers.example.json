@@ -1,0 +1,9 @@
+[
+  {"name": "UT2004", "mode": "gamespy", "host": "192.168.1.10", "port": 7787, "public_port": 7777},
+  {"name": "Quake 3", "mode": "quake", "host": "192.168.1.11", "port": 27960, "public_port": 27960},
+  {"name": "Xonotic", "mode": "quake", "host": "192.168.1.12", "port": 26000, "public_port": 26000, "getinfo": false},
+  {"name": "Ravenshield Coop", "mode": "ravenshield", "host": "192.168.1.13", "port": 8780, "public_port": 7780},
+  {"name": "Teeworlds", "mode": "logs", "container": "Teeworlds", "public_port": 8303, "join_rx": ["team_join player='\\d+:(?P<name>.*?)'"], "leave_rx": ["leave player='\\d+:(?P<name>.*?)'"]},
+  {"name": "OpenRCT2 (RCT1)", "mode": "file", "container": "OpenRCT2-RCT1", "log_dir": "/logs/openrct2-rct1", "public_port": 11753, "join_rx": ["\\{GREEN\\}(?P<name>.+?)(?: \\([0-9a-f]{40}\\))? has joined the game"], "leave_rx": ["\\{RED\\}(?P<name>.+?) has disconnected"]},
+  {"name": "CS2D", "mode": "cs2d", "host": "192.168.1.16", "port": 36963, "public_port": 36963, "bot_prefix": "[b]", "every": 2}
+]

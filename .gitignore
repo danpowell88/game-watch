@@ -1,0 +1,4 @@
+servers.json
+sessions.csv
+*.env
+__pycache__/

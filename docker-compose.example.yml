@@ -1,0 +1,29 @@
+# Example deployment. game-watch only needs read access to container logs/state,
+# so it talks to Docker through a locked-down socket proxy on a private network.
+services:
+  gamewatch-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    environment:
+      CONTAINERS: 1   # read container state + logs
+      POST: 0         # no write calls at all
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [gamewatch]
+    restart: unless-stopped
+
+  game-watch:
+    image: ghcr.io/danpowell88/game-watch:latest
+    env_file: telegram.env          # TG_TOKEN=... and TG_CHAT=...
+    environment:
+      PUBLIC_HOST: games.example.com  # shown in join alerts
+      TZ: Australia/Brisbane
+    volumes:
+      - ./data:/data                  # servers.json (config) + sessions.csv (log)
+      # for "file" mode servers, mount their log folders read-only, e.g.:
+      # - /path/to/openrct2/serverlogs:/logs/openrct2-rct1:ro
+    networks: [gamewatch, games]      # "games" = the network/VLAN your game servers are on
+    restart: unless-stopped
+
+networks:
+  gamewatch: { internal: true }
+  games: { external: true }

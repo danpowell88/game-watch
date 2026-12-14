@@ -1,0 +1,40 @@
+# game-watch
+
+Telegram alerts when real players join or leave self-hosted game servers, plus
+"server down / back up" alerts and a `sessions.csv` log of every play session.
+
+Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every push to `main`.
+
+## How it detects players
+
+| mode | used for | how |
+|---|---|---|
+| `quake` | Quake 3 (ioq3), ET: Legacy, Urban Terror, OpenArena, Xonotic | UDP `getstatus` (+ `getinfo` to tell bots from humans; set `"getinfo": false` if a server never answers it) |
+| `gamespy` | UT2004, UT99 | GameSpy `\status\` / `\players\` query |
+| `ravenshield` | Rainbow Six 3: Raven Shield | RVS UDP report query |
+| `cs2d` | CS2D | CS2D UDP server query (`bot_prefix` marks bots) |
+| `logs` | Teeworlds 0.7 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes |
+| `file` | OpenRCT2 | tails the newest log file in `log_dir`, `join_rx` / `leave_rx` regexes |
+
+Bots are filtered out, and LAN players showing ping 0 are still counted as humans.
+A server counts as down after `DOWN_AFTER_FAILS` consecutive failed polls.
+
+## Configuration
+
+Mount a folder at `/data` containing `servers.json`; `sessions.csv` is written there.
+Copy `servers.example.json` to start. Each entry needs `name`, `mode` and `public_port`
+(the port shown in alerts), plus `host`/`port` for query modes or `container`/`log_dir` for log modes.
+Optional `"every": N` polls that server only every Nth cycle.
+
+| env | default | |
+|---|---|---|
+| `TG_TOKEN` | required | Telegram bot token |
+| `TG_CHAT` | required | chat id to post to |
+| `PUBLIC_HOST` | empty | address players connect to, shown in join alerts |
+| `POLL_SECONDS` | 30 | poll interval |
+| `DOWN_AFTER_FAILS` | 4 | failed polls before a down alert |
+| `DOCKER_PROXY` | `http://gamewatch-proxy:2375` | read-only Docker API (for `logs` mode and running checks) |
+| `DATA_DIR` | `/data` | config + session log folder |
+
+See `docker-compose.example.yml` for a full deployment with the socket proxy.
+Keep `servers.json`, `sessions.csv` and the Telegram env file out of git (see `.gitignore`).
