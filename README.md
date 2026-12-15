@@ -38,3 +38,8 @@ Optional `"every": N` polls that server only every Nth cycle.
 
 See `docker-compose.example.yml` for a full deployment with the socket proxy.
 Keep `servers.json`, `sessions.csv` and the Telegram env file out of git (see `.gitignore`).
+
+## Image
+
+The image is built on [Chainguard's Python image](https://images.chainguard.dev/directory/image/python/overview): no shell or package manager, non-root by default. It has no time zone database, so mount the host's `/etc/localtime` read-only to get local timestamps (`TZ=Region/City` will not work). Run it as a user that can write `/data` and read any mounted log folders.
+

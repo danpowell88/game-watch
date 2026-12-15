@@ -16,9 +16,13 @@ services:
     env_file: telegram.env          # TG_TOKEN=... and TG_CHAT=...
     environment:
       PUBLIC_HOST: games.example.com  # shown in join alerts
-      TZ: Australia/Brisbane
+    user: "1000:1000"                 # any non-root user that can write ./data and read mounted logs
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - ./data:/data                  # servers.json (config) + sessions.csv (log)
+      - /etc/localtime:/etc/localtime:ro  # the image has no tzdata, so take the host's time zone
       # for "file" mode servers, mount their log folders read-only, e.g.:
       # - /path/to/openrct2/serverlogs:/logs/openrct2-rct1:ro
     networks: [gamewatch, games]      # "games" = the network/VLAN your game servers are on
