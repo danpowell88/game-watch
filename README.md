@@ -13,7 +13,10 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 | `gamespy` | UT2004, UT99 | GameSpy `\status\` / `\players\` query |
 | `ravenshield` | Rainbow Six 3: Raven Shield | RVS UDP report query |
 | `cs2d` | CS2D | CS2D UDP server query (`bot_prefix` marks bots) |
-| `logs` | Teeworlds 0.7 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes |
+| `a2s` | Quake Live (and Source/GoldSrc games) | Steam A2S_PLAYER query; names starting with `bot_prefix` (default `(Bot) `) are bots |
+| `qstatus` | QuakeWorld (MVDSV), Quake II | UDP `status`; optional `bot_prefix`, or `"bots_ping0": true` to treat ping-0 players as bots |
+| `hedgewars` | Hedgewars | logs into the lobby as `nick` (default `PyroLAN-watch`), reads the user list, quits - poll it slowly with `every` |
+| `logs` | Teeworlds 0.7, Tribes 2 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes |
 | `file` | OpenRCT2 | tails the newest log file in `log_dir`, `join_rx` / `leave_rx` regexes |
 
 Bots are filtered out, and LAN players showing ping 0 are still counted as humans.

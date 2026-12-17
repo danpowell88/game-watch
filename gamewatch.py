@@ -195,7 +195,86 @@ def q_cs2d(srv):
     return humans
 
 
-QUERY = {"quake": q_quake, "gamespy": q_gamespy, "ravenshield": q_ravenshield, "cs2d": q_cs2d}
+def q_a2s(srv):
+    """Steam A2S_PLAYER (Quake Live, Source/GoldSrc). A2S lists bots like players, so names starting
+    with "bot_prefix" (default "(Bot) ", Quake Live's tag) are skipped."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    addr = (srv["host"], srv["port"])
+    try:
+        s.sendto(b"\xff\xff\xff\xffU\xff\xff\xff\xff", addr)
+        r, _ = s.recvfrom(65535)
+        if r[4:5] == b"A":  # challenge: repeat the request with it
+            s.sendto(b"\xff\xff\xff\xffU" + r[5:9], addr)
+            r, _ = s.recvfrom(65535)
+    finally:
+        s.close()
+    if r[4:5] != b"D":
+        raise ValueError("unexpected A2S reply")
+    count, i, humans = r[5], 6, set()
+    prefix = srv.get("bot_prefix", "(Bot) ")
+    for _ in range(count):
+        i += 1                              # index
+        end = r.index(b"\x00", i)
+        name = r[i:end].decode("utf-8", "replace")
+        i = end + 1 + 8                     # score (int32) + duration (float)
+        if name and not (prefix and name.startswith(prefix)):
+            humans.add(clean(name))
+    return humans
+
+
+def q_qstatus(srv):
+    """QuakeWorld (mvdsv) and Quake 2 "status": serverinfo line, then one line per player.
+    QW:  userid frags time ping "name" "skin" top bottom      Q2:  score ping "name"
+    Bots are skipped by "bot_prefix" (optional) or ping 0 when "bots_ping0" is true."""
+    r = udp(srv["host"], srv["port"], b"\xff\xff\xff\xffstatus\n").decode("latin-1")
+    humans = set()
+    prefix = srv.get("bot_prefix")
+    for ln in r.split("\n")[1:]:
+        m = (re.match(r'^-?\d+ -?\d+ -?\d+ (-?\d+) "(.*?)"', ln.strip())
+             or re.match(r'^-?\d+ (-?\d+) "(.*?)"', ln.strip()))
+        if not m:
+            continue
+        ping, name = int(m.group(1)), clean(m.group(2))
+        if not name or (prefix and name.startswith(prefix)) or (srv.get("bots_ping0") and ping == 0):
+            continue
+        humans.add(name)
+    return humans
+
+
+def q_hedgewars(srv):
+    """Hedgewars lobby: log in with a watcher nick, read the nick list from LOBBY:JOINED, quit.
+    The server logs nothing about clients, so this is the only way to see who is on. Poll slowly
+    ("every") so the watcher's own join/leave rarely shows up in the lobby."""
+    me = srv.get("nick", "PyroLAN-watch")
+    s = socket.create_connection((srv["host"], srv["port"]), timeout=5)
+    buf = b""
+    try:
+        s.sendall(f"NICK\n{me}\n\nPROTO\n{srv.get('proto', 60)}\n\n".encode())
+        s.settimeout(2)
+        try:
+            while b"LOBBY:JOINED\n" not in buf or not buf.endswith(b"\n\n"):
+                d = s.recv(65535)
+                if not d:
+                    break
+                buf += d
+        except socket.timeout:
+            pass
+        s.sendall(b"QUIT\nwatcher\n\n")
+    finally:
+        s.close()
+    if b"CONNECTED" not in buf:
+        raise ValueError("no hedgewars greeting")
+    humans = set()
+    for msg in buf.decode("utf-8", "replace").split("\n\n"):
+        parts = msg.split("\n")
+        if parts[0] == "LOBBY:JOINED":
+            humans |= {clean(n) for n in parts[1:] if n and n != me}
+    return humans
+
+
+QUERY = {"quake": q_quake, "gamespy": q_gamespy, "ravenshield": q_ravenshield, "cs2d": q_cs2d,
+         "a2s": q_a2s, "qstatus": q_qstatus, "hedgewars": q_hedgewars}
 
 
 # ---- docker log following (via read-only proxy) ----
