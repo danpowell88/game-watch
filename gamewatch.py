@@ -253,7 +253,9 @@ def q_hedgewars(srv):
         s.sendall(f"NICK\n{me}\n\nPROTO\n{srv.get('proto', 60)}\n\n".encode())
         s.settimeout(2)
         try:
-            while b"LOBBY:JOINED\n" not in buf or not buf.endswith(b"\n\n"):
+            # after login the server sends LOBBY:JOINED (possibly split over several messages), then
+            # SERVER_MESSAGE and ROOMS: read until ROOMS so the whole nick list is in
+            while b"\n\nROOMS\n" not in buf and not buf.startswith(b"ROOMS\n") and b"BYE\n" not in buf:
                 d = s.recv(65535)
                 if not d:
                     break
