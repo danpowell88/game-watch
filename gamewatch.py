@@ -277,8 +277,20 @@ def q_hedgewars(srv):
     return humans
 
 
+def q_openra(srv):
+    """OpenRA has no direct query protocol: read our lobby from the master server's game list
+    (players are listed per lobby, with an isbot flag). "address" is the public ip:port."""
+    req = urllib.request.Request(srv.get("master", "https://master.openra.net/games?protocol=2&type=json"),
+                                 headers={"User-Agent": "game-watch"})
+    games = json.load(urllib.request.urlopen(req, timeout=20))
+    for g in games:
+        if g.get("address") == srv["address"]:
+            return {clean(c["name"]) for c in g.get("clients", []) if not c.get("isbot") and c.get("name")}
+    raise ValueError("not on the OpenRA master list")
+
+
 QUERY = {"quake": q_quake, "gamespy": q_gamespy, "ravenshield": q_ravenshield, "cs2d": q_cs2d,
-         "a2s": q_a2s, "qstatus": q_qstatus, "hedgewars": q_hedgewars}
+         "a2s": q_a2s, "qstatus": q_qstatus, "hedgewars": q_hedgewars, "openra": q_openra}
 
 
 # ---- docker log following (via read-only proxy) ----

@@ -16,6 +16,7 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 | `a2s` | Quake Live (and Source/GoldSrc games) | Steam A2S_PLAYER query; names starting with `bot_prefix` (default `(Bot) `) are bots |
 | `qstatus` | QuakeWorld (MVDSV), Quake II | UDP `status`; optional `bot_prefix`, or `"bots_ping0": true` to treat ping-0 players as bots |
 | `hedgewars` | Hedgewars | logs into the lobby as `nick` (default `PyroLAN-watch`), reads the user list, quits - poll it slowly with `every` |
+| `openra` | OpenRA | reads the lobby (`address` = public `ip:port`) from the OpenRA master server list; bots excluded - poll slowly with `every` |
 | `logs` | Teeworlds 0.7, Tribes 2 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes |
 | `file` | OpenRCT2 | tails the newest log file in `log_dir`, `join_rx` / `leave_rx` regexes |
 
