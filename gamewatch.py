@@ -82,12 +82,14 @@ def human_count(srv):
 def q_quake(srv):
     """Quake 3 family + Xonotic/DarkPlaces getstatus. Bots report ping 0, but so can LAN humans
     (ioq3 measures ping in whole server frames), so ping-0 players are cross-checked against the
-    human count from getinfo. Set "getinfo": false to skip that (DarkPlaces flood-blocks a 2nd query)."""
-    r = udp(srv["host"], srv["port"], b"\xff\xff\xff\xffgetstatus")
+    human count from getinfo. Set "getinfo": false to skip that (DarkPlaces flood-blocks a 2nd query).
+    "prefix" (e.g. "\\x02" for MoH:AA) is inserted before "getstatus"; player lines may omit the score."""
+    pre = srv.get("prefix", "").encode("latin-1").decode("unicode_escape").encode("latin-1")
+    r = udp(srv["host"], srv["port"], b"\xff\xff\xff\xff" + pre + b"getstatus")
     lines = r.split(b"\n")[2:]
     humans, zero = set(), set()
     for ln in lines:
-        m = re.match(rb'^-?\d+ (-?\d+) "(.*)"', ln.strip())
+        m = re.match(rb'^(?:-?\d+ )?(-?\d+) "(.*)"', ln.strip())
         if m:
             name = clean(m.group(2).decode("latin-1"))
             # Xonotic/DarkPlaces lists clients still connecting (and server-list probes) as "unconnected"
