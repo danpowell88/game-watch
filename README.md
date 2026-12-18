@@ -9,7 +9,7 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 
 | mode | used for | how |
 |---|---|---|
-| `quake` | Quake 3 (ioq3), ET: Legacy, Urban Terror, OpenArena, Xonotic, Jedi Academy/Outcast, Call of Duty 2, MoH:AA (`"prefix": "\\x02"`) | UDP `getstatus` (+ `getinfo` to tell bots from humans; set `"getinfo": false` if a server never answers it) |
+| `quake` | Quake 3 (ioq3), ET: Legacy, Urban Terror, OpenArena, Xonotic, Jedi Academy/Outcast, Call of Duty 2, MoH:AA (`"prefix": "\\x02"`), Warfork, Unvanquished (`"bot_prefix": "[bot] "`) | UDP `getstatus` (+ `getinfo` to tell bots from humans; set `"getinfo": false` if a server never answers it; `bot_prefix` = bots are named with that tag) |
 | `gamespy` | UT2004, UT99 | GameSpy `\status\` / `\players\` query |
 | `ravenshield` | Rainbow Six 3: Raven Shield | RVS UDP report query |
 | `cs2d` | CS2D | CS2D UDP server query (`bot_prefix` marks bots) |

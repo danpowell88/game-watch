@@ -83,17 +83,24 @@ def q_quake(srv):
     """Quake 3 family + Xonotic/DarkPlaces getstatus. Bots report ping 0, but so can LAN humans
     (ioq3 measures ping in whole server frames), so ping-0 players are cross-checked against the
     human count from getinfo. Set "getinfo": false to skip that (DarkPlaces flood-blocks a 2nd query).
-    "prefix" (e.g. "\\x02" for MoH:AA) is inserted before "getstatus"; player lines may omit the score."""
+    "prefix" (e.g. "\\x02" for MoH:AA) is inserted before "getstatus"; player lines may omit the score.
+    "bot_prefix" (e.g. "[bot] " for Unvanquished): names with it are bots, all others humans (no ping check)."""
     pre = srv.get("prefix", "").encode("latin-1").decode("unicode_escape").encode("latin-1")
     r = udp(srv["host"], srv["port"], b"\xff\xff\xff\xff" + pre + b"getstatus")
     lines = r.split(b"\n")[2:]
     humans, zero = set(), set()
+    bot_prefix = srv.get("bot_prefix", "")
     for ln in lines:
         m = re.match(rb'^(?:-?\d+ )?(-?\d+) "(.*)"', ln.strip())
         if m:
             name = clean(m.group(2).decode("latin-1"))
             # Xonotic/DarkPlaces lists clients still connecting (and server-list probes) as "unconnected"
             if name and name.lower() != "unconnected":
+                if bot_prefix:
+                    # bots are named with a fixed tag (Unvanquished "[bot] "): everyone else is human
+                    if not name.startswith(bot_prefix):
+                        humans.add(name)
+                    continue
                 (humans if int(m.group(1)) > 0 else zero).add(name)
     if zero and srv.get("getinfo", True):
         n = human_count(srv)
