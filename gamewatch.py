@@ -10,6 +10,9 @@ from datetime import datetime
 
 POLL = int(os.environ.get("POLL_SECONDS", "30"))
 DOWN_AFTER = int(os.environ.get("DOWN_AFTER_FAILS", "4"))
+# no down alerts for this long after game-watch starts (servers are still booting after a host reboot)
+STARTUP_GRACE = int(os.environ.get("STARTUP_GRACE_SECONDS", "600"))
+STARTED = time.time()
 TG_TOKEN = os.environ["TG_TOKEN"]
 TG_CHAT = os.environ["TG_CHAT"]
 DOCKER = os.environ.get("DOCKER_PROXY", "http://gamewatch-proxy:2375")
@@ -367,6 +370,8 @@ def mark(srv, ok):
             telegram(f"✅ {srv['name']} is back up")
         st["online"], st["fails"] = True, 0
     else:
+        if time.time() - STARTED < STARTUP_GRACE:
+            return  # still in the startup grace period: failures don't count yet
         st["fails"] += 1
         if st["fails"] == DOWN_AFTER:
             st["online"] = False

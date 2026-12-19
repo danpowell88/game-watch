@@ -21,7 +21,7 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 | `file` | OpenRCT2 | tails the newest log file in `log_dir`, `join_rx` / `leave_rx` regexes |
 
 Bots are filtered out, and LAN players showing ping 0 are still counted as humans.
-A server counts as down after `DOWN_AFTER_FAILS` consecutive failed polls.
+A server counts as down after `DOWN_AFTER_FAILS` consecutive failed polls. For the first `STARTUP_GRACE_SECONDS` after game-watch starts, failures are not counted, so a host reboot (game servers still starting) doesn't send a burst of down alerts.
 
 ## Configuration
 
@@ -37,6 +37,7 @@ Optional `"every": N` polls that server only every Nth cycle.
 | `PUBLIC_HOST` | empty | address players connect to, shown in join alerts |
 | `POLL_SECONDS` | 30 | poll interval |
 | `DOWN_AFTER_FAILS` | 4 | failed polls before a down alert |
+| `STARTUP_GRACE_SECONDS` | 600 | after start-up, ignore failed polls for this long |
 | `DOCKER_PROXY` | `http://gamewatch-proxy:2375` | read-only Docker API (for `logs` mode and running checks) |
 | `DATA_DIR` | `/data` | config + session log folder |
 
