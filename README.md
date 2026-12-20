@@ -61,5 +61,5 @@ Keep `servers.json`, `sessions.csv` and the Telegram env file out of git (see `.
 
 ## Image
 
-The image is built on [Chainguard's Python image](https://images.chainguard.dev/directory/image/python/overview): no shell or package manager, non-root by default. It has no time zone database, so mount the host's `/etc/localtime` read-only to get local timestamps (`TZ=Region/City` will not work). Run it as a user that can write `/data` and read any mounted log folders.
+The image is built on [Chainguard's Python image](https://images.chainguard.dev/directory/image/python/overview): no shell or package manager, non-root by default. It has no time zone database, so mount the host's `/etc/localtime` read-only to get local timestamps; when that file is mounted it is used and any `TZ=Region/City` variable is ignored (it could not be resolved anyway). Run it as a user that can write `/data` and read any mounted log folders.
 

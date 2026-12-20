@@ -23,6 +23,12 @@ PUBLIC = os.environ.get("PUBLIC_HOST", "")  # address players connect to, shown 
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9105"))  # Prometheus endpoint, 0 = off
 STATS_EVERY = int(os.environ.get("CONTAINER_STATS_SECONDS", "60"))  # per-container CPU/RAM, 0 = off
 
+# The image has no time zone database, so a TZ=Region/City variable (Unraid adds one) silently means UTC.
+# Use the mounted /etc/localtime instead.
+if os.path.exists("/etc/localtime") and hasattr(time, "tzset"):
+    os.environ["TZ"] = ":/etc/localtime"
+    time.tzset()
+
 SERVERS = json.load(open(os.path.join(DATA, "servers.json")))
 
 COLOR = re.compile(r"\^(x[0-9A-Fa-f]{3}|[0-9A-Za-z])")
