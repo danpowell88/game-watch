@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """game-watch: Telegram alerts when real players join/leave the home game servers,
-plus server down/up alerts and a sessions.csv usage log.
+plus server down/up alerts, a sessions.csv usage log and a Prometheus /metrics endpoint.
 
 Query-based servers are polled over their own UDP query protocols. Servers whose
 query protocol has no player names (Teeworlds 0.7, OpenRCT2, CS2D) are followed
 through their container logs via a read-only docker-socket-proxy."""
-import csv, json, os, re, socket, struct, time, urllib.parse, urllib.request
+import csv, json, os, re, socket, struct, threading, time, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 POLL = int(os.environ.get("POLL_SECONDS", "30"))
 DOWN_AFTER = int(os.environ.get("DOWN_AFTER_FAILS", "4"))
@@ -18,6 +20,8 @@ TG_CHAT = os.environ["TG_CHAT"]
 DOCKER = os.environ.get("DOCKER_PROXY", "http://gamewatch-proxy:2375")
 DATA = os.environ.get("DATA_DIR", "/data")
 PUBLIC = os.environ.get("PUBLIC_HOST", "")  # address players connect to, shown in join alerts
+METRICS_PORT = int(os.environ.get("METRICS_PORT", "9105"))  # Prometheus endpoint, 0 = off
+STATS_EVERY = int(os.environ.get("CONTAINER_STATS_SECONDS", "60"))  # per-container CPU/RAM, 0 = off
 
 SERVERS = json.load(open(os.path.join(DATA, "servers.json")))
 
@@ -335,7 +339,25 @@ state = {}  # name -> dict(online, fails, players{name: since}, log_since)
 SESS = os.path.join(DATA, "sessions.csv")
 
 
+TOTALS = {}  # (server, player) -> [seconds, sessions], seeded from sessions.csv
+
+
+def load_totals():
+    try:
+        with open(SESS, newline="") as f:
+            for row in csv.DictReader(f):
+                t = TOTALS.setdefault((row["server"], row["player"]), [0.0, 0])
+                t[0] += float(row["minutes"] or 0) * 60
+                t[1] += 1
+    except (OSError, KeyError, ValueError) as e:
+        if os.path.exists(SESS):
+            log("could not read sessions.csv totals:", type(e).__name__)
+
+
 def record_session(server, player, start, end):
+    t = TOTALS.setdefault((server, player), [0.0, 0])
+    t[0] += end - start
+    t[1] += 1
     new = not os.path.exists(SESS)
     with open(SESS, "a", newline="") as f:
         w = csv.writer(f)
@@ -429,14 +451,173 @@ def poll_file(srv, first):
     apply(srv, match_lines(srv, lines, set(st["players"])), first)
 
 
+# ---- Prometheus metrics (for Grafana) ----
+INFO = {}        # server name -> dict(map, clients, max) from getinfo / A2S_INFO, where the protocol has it
+CONTAINERS = []  # (name, network, cpu_seconds, mem_bytes, mem_limit, rx_bytes, tx_bytes)
+LAST_CYCLE = [0.0, 0.0]  # finished at, seconds taken
+
+
+def info_quake(srv):
+    r = udp(srv["host"], srv["port"], b"\xff\xff\xff\xffgetinfo gw", timeout=2).decode("latin-1")
+    parts = r.split("\n", 1)[-1].split("\\")[1:]
+    kv = dict(zip(parts[0::2], parts[1::2]))
+    return {"map": kv.get("mapname", ""), "clients": int(kv.get("clients", 0)),
+            "max": int(kv.get("sv_maxclients", 0))}
+
+
+def info_a2s(srv):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    addr, req = (srv["host"], srv["port"]), b"\xff\xff\xff\xffTSource Engine Query\x00"
+    try:
+        s.sendto(req, addr)
+        r, _ = s.recvfrom(65535)
+        if r[4:5] == b"A":
+            s.sendto(req + r[5:9], addr)
+            r, _ = s.recvfrom(65535)
+    finally:
+        s.close()
+    if r[4:5] != b"I":
+        raise ValueError("unexpected A2S_INFO reply")
+    f = r[6:].split(b"\x00", 4)   # name, map, folder, game, rest
+    rest = f[4]                   # appid(2) players max bots ...
+    return {"map": f[1].decode("utf-8", "replace"), "clients": rest[2], "max": rest[3]}
+
+
+def info_loop():
+    """Map / client count / slots for the protocols that report them. Slow and separate from the alert loop."""
+    while True:
+        for srv in SERVERS:
+            fn = {"quake": info_quake, "a2s": info_a2s}.get(srv["mode"])
+            if not fn or not srv.get("getinfo", True):
+                continue
+            try:
+                INFO[srv["name"]] = fn(srv)
+            except Exception:
+                INFO.pop(srv["name"], None)
+        time.sleep(60)
+
+
+def container_stat(c):
+    name = c["Names"][0].lstrip("/")
+    st = json.loads(docker_get(f"/containers/{c['Id']}/stats?stream=false&one-shot=true"))
+    mem = st.get("memory_stats", {})
+    nets = (st.get("networks") or {}).values()
+    return (name, sorted(c["NetworkSettings"]["Networks"])[0] if c["NetworkSettings"]["Networks"] else "",
+            st["cpu_stats"]["cpu_usage"]["total_usage"] / 1e9,
+            max(mem.get("usage", 0) - mem.get("stats", {}).get("inactive_file", 0), 0), mem.get("limit", 0),
+            sum(n.get("rx_bytes", 0) for n in nets), sum(n.get("tx_bytes", 0) for n in nets))
+
+
+def stats_loop():
+    """CPU / memory / network of every running container, read through the Docker socket proxy."""
+    global CONTAINERS
+    pool = ThreadPoolExecutor(8)
+
+    def one(c):
+        try:
+            return container_stat(c)
+        except Exception:
+            return None
+    while True:
+        t0 = time.time()
+        try:
+            CONTAINERS = [r for r in pool.map(one, json.loads(docker_get("/containers/json"))) if r]
+        except Exception as e:
+            log("container stats failed:", type(e).__name__)
+        time.sleep(max(5, STATS_EVERY - (time.time() - t0)))
+
+
+def esc(v):
+    return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+
+def render_metrics():
+    now = time.time()
+    out = []
+
+    def metric(name, kind, help_, rows):
+        out.append(f"# HELP {name} {help_}\n# TYPE {name} {kind}")
+        for labels, value in rows:
+            lab = ",".join(f'{k}="{esc(v)}"' for k, v in labels.items())
+            out.append(f"{name}{{{lab}}} {value}" if lab else f"{name} {value}")
+
+    snap = [(s, dict(state.get(s["name"], {}).get("players", {})), state.get(s["name"], {}).get("online", True))
+            for s in SERVERS]
+    base = {s["name"]: {"server": s["name"], "port": s.get("public_port", "")} for s in SERVERS}
+    metric("gamewatch_server_up", "gauge", "1 if the server answered its last polls",
+           [(base[s["name"]], int(up)) for s, _, up in snap])
+    metric("gamewatch_players", "gauge", "Human players online",
+           [(base[s["name"]], len(pl)) for s, pl, _ in snap])
+    metric("gamewatch_player_online", "gauge", "1 while this player is on this server",
+           [({"server": s["name"], "player": p}, 1) for s, pl, _ in snap for p in sorted(pl)])
+    live = {(s["name"], p): now - since for s, pl, _ in snap for p, since in pl.items()}
+    keys = sorted(set(TOTALS) | set(live))
+    metric("gamewatch_player_seconds_total", "counter", "Play time per player and server (all time)",
+           [({"server": k[0], "player": k[1]}, round(TOTALS.get(k, [0, 0])[0] + live.get(k, 0), 1)) for k in keys])
+    metric("gamewatch_player_sessions_total", "counter", "Finished play sessions per player and server",
+           [({"server": k[0], "player": k[1]}, TOTALS[k][1]) for k in sorted(TOTALS)])
+    info = dict(INFO)
+    metric("gamewatch_clients", "gauge", "Clients including bots, where the query protocol reports it",
+           [({"server": n}, i["clients"]) for n, i in sorted(info.items())])
+    metric("gamewatch_max_players", "gauge", "Player slots, where the query protocol reports it",
+           [({"server": n}, i["max"]) for n, i in sorted(info.items()) if i["max"]])
+    metric("gamewatch_server_map", "gauge", "Current map (as a label)",
+           [({"server": n, "map": i["map"]}, 1) for n, i in sorted(info.items()) if i["map"]])
+    metric("gamewatch_last_cycle_timestamp_seconds", "gauge", "When the last full poll cycle finished",
+           [({}, round(LAST_CYCLE[0], 1))])
+    metric("gamewatch_cycle_seconds", "gauge", "How long the last poll cycle took", [({}, round(LAST_CYCLE[1], 2))])
+    cs = list(CONTAINERS)
+    lab = lambda c: {"name": c[0], "network": c[1]}
+    metric("container_cpu_usage_seconds_total", "counter", "CPU time used by the container", [(lab(c), round(c[2], 3)) for c in cs])
+    metric("container_memory_working_set_bytes", "gauge", "Memory in use (without reclaimable file cache)", [(lab(c), c[3]) for c in cs])
+    metric("container_spec_memory_limit_bytes", "gauge", "Memory limit", [(lab(c), c[4]) for c in cs])
+    metric("container_network_receive_bytes_total", "counter", "Bytes received", [(lab(c), c[5]) for c in cs])
+    metric("container_network_transmit_bytes_total", "counter", "Bytes sent", [(lab(c), c[6]) for c in cs])
+    return ("\n".join(out) + "\n").encode()
+
+
+class Metrics(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?")[0] != "/metrics":
+            self.send_error(404)
+            return
+        try:
+            body = render_metrics()
+        except Exception as e:   # the alert loop may be changing state mid-read: the next scrape will be fine
+            self.send_error(503, type(e).__name__)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def start_metrics():
+    if not METRICS_PORT:
+        return
+    load_totals()
+    threading.Thread(target=ThreadingHTTPServer(("", METRICS_PORT), Metrics).serve_forever, daemon=True).start()
+    threading.Thread(target=info_loop, daemon=True).start()
+    if STATS_EVERY:
+        threading.Thread(target=stats_loop, daemon=True).start()
+    log(f"metrics on :{METRICS_PORT}/metrics")
+
+
 def main():
     for s in SERVERS:
         state[s["name"]] = {"online": True, "fails": 0, "players": {}, "log_since": None}
     names = ", ".join(s["name"] for s in SERVERS)
     log("watching:", names)
+    start_metrics()
     first = True
     cycle = 0
     while True:
+        t0 = time.time()
         for srv in SERVERS:
             # optional per-server slower polling ("every": N polls), e.g. CS2D flood protection
             if not first and cycle % int(srv.get("every", 1)) != 0:
@@ -455,6 +636,7 @@ def main():
                 if srv["mode"] not in ("logs", "file"):
                     mark(srv, False)
                 log("poll error", srv["name"], type(e).__name__, str(e)[:120])
+        LAST_CYCLE[:] = [time.time(), time.time() - t0]
         first = False
         cycle += 1
         time.sleep(POLL)

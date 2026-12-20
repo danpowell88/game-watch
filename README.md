@@ -40,9 +40,24 @@ Optional `"every": N` polls that server only every Nth cycle.
 | `STARTUP_GRACE_SECONDS` | 600 | after start-up, ignore failed polls for this long |
 | `DOCKER_PROXY` | `http://gamewatch-proxy:2375` | read-only Docker API (for `logs` mode and running checks) |
 | `DATA_DIR` | `/data` | config + session log folder |
+| `METRICS_PORT` | 9105 | Prometheus `/metrics` port (0 = off) |
+| `CONTAINER_STATS_SECONDS` | 60 | how often to read per-container CPU/RAM/network through the Docker proxy (0 = off) |
 
 See `docker-compose.example.yml` for a full deployment with the socket proxy.
 Keep `servers.json`, `sessions.csv` and the Telegram env file out of git (see `.gitignore`).
+
+## Metrics (Grafana)
+
+`http://game-watch:9105/metrics` is a Prometheus endpoint for Prometheus / VictoriaMetrics:
+
+| metric | |
+|---|---|
+| `gamewatch_server_up{server,port}` | 1 while the server answers |
+| `gamewatch_players{server,port}` | human players online |
+| `gamewatch_player_online{server,player}` | 1 while that player is on |
+| `gamewatch_player_seconds_total`, `gamewatch_player_sessions_total` `{server,player}` | all-time play time and session count (seeded from `sessions.csv`) |
+| `gamewatch_clients`, `gamewatch_max_players`, `gamewatch_server_map{map}` | clients incl. bots, slots and current map (`quake` and `a2s` modes only) |
+| `container_cpu_usage_seconds_total`, `container_memory_working_set_bytes`, `container_spec_memory_limit_bytes`, `container_network_*_bytes_total` `{name,network}` | every running container, read through the Docker proxy (needs `CONTAINERS=1`) |
 
 ## Image
 
