@@ -404,12 +404,18 @@ def poll_logs(srv, first):
 
 
 def poll_file(srv, first):
-    """Newest *.txt under srv['log_dir'] (OpenRCT2 writes joins to user-data/serverlogs/<server>/)."""
+    """Newest file ending in srv['log_ext'] (default .txt) under srv['log_dir'].
+    OpenRCT2 writes joins to user-data/serverlogs/<server>/*.txt; Unturned rewrites Logs/Server_<id>.log on each start."""
     st = state[srv["name"]]
-    files = [os.path.join(d, f) for d, _, fs in os.walk(srv["log_dir"]) for f in fs if f.endswith(".txt")]
+    ext = srv.get("log_ext", ".txt")
+    files = [os.path.join(d, f) for d, _, fs in os.walk(srv["log_dir"]) for f in fs if f.endswith(ext)]
     if not files:
         return
     newest = max(files, key=os.path.getmtime)
+    if st.get("log_file") == newest and os.path.getsize(newest) < st.get("log_pos", 0):
+        # same file name but truncated/rewritten (server restarted): start over from the top
+        apply(srv, set(), first)
+        st["log_pos"] = 0
     if st.get("log_file") != newest:
         # new server log (server restarted): everyone from the old session is gone
         if st.get("log_file") is not None:

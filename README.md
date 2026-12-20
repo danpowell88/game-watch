@@ -18,7 +18,7 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 | `hedgewars` | Hedgewars | logs into the lobby as `nick` (default `PyroLAN-watch`), reads the user list, quits - poll it slowly with `every` |
 | `openra` | OpenRA | reads the lobby (`address` = public `ip:port`) from the OpenRA master server list; bots excluded - poll slowly with `every` |
 | `logs` | Teeworlds 0.7, Tribes 2 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes |
-| `file` | OpenRCT2 | tails the newest log file in `log_dir`, `join_rx` / `leave_rx` regexes |
+| `file` | OpenRCT2, Unturned | tails the newest log file in `log_dir` (files ending in `log_ext`, default `.txt`; a truncated file counts as a server restart), `join_rx` / `leave_rx` regexes |
 
 Bots are filtered out, and LAN players showing ping 0 are still counted as humans.
 A server counts as down after `DOWN_AFTER_FAILS` consecutive failed polls. For the first `STARTUP_GRACE_SECONDS` after game-watch starts, failures are not counted, so a host reboot (game servers still starting) doesn't send a burst of down alerts.
