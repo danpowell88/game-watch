@@ -409,15 +409,36 @@ def mark(srv, ok):
 
 
 def match_lines(srv, lines, humans):
+    """join_rx / leave_rx carry a "name" group. Where the leave line has no name (Unreal Engine 3 logs only
+    the address), "open_rx" and leave_rx carry a "key" group instead: each join is paired with the oldest
+    connection opened and not yet joined, and a leave by key removes whoever joined on it."""
+    st = state[srv["name"]]
+    pending, keys = st.setdefault("pending_keys", []), st.setdefault("keys", {})
     for msg in lines:
+        for rx in srv.get("open_rx", []):
+            m = re.search(rx, msg)
+            if m and m.group("key") not in pending:
+                pending.append(m.group("key"))
+                del pending[:-32]
         for rx in srv.get("join_rx", []):
             m = re.search(rx, msg)
             if m:
-                humans.add(clean(m.group("name")))
+                name = clean(m.group("name"))
+                humans.add(name)
+                if pending:
+                    keys[pending.pop(0)] = name
         for rx in srv.get("leave_rx", []):
             m = re.search(rx, msg)
             if m:
-                humans.discard(clean(m.group("name")))
+                g = m.groupdict()
+                if g.get("key") is not None:
+                    if g["key"] in pending:
+                        pending.remove(g["key"])
+                    name = keys.pop(g["key"], None)
+                    if name is not None and name not in keys.values():
+                        humans.discard(name)
+                elif g.get("name") is not None:
+                    humans.discard(clean(g["name"]))
     return humans
 
 

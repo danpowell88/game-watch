@@ -17,7 +17,7 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 | `qstatus` | QuakeWorld (MVDSV), Quake II | UDP `status`; optional `bot_prefix`, or `"bots_ping0": true` to treat ping-0 players as bots |
 | `hedgewars` | Hedgewars | logs into the lobby as `nick` (default `PyroLAN-watch`), reads the user list, quits - poll it slowly with `every` |
 | `openra` | OpenRA | reads the lobby (`address` = public `ip:port`) from the OpenRA master server list; bots excluded - poll slowly with `every` |
-| `logs` | Teeworlds 0.7, Tribes 2 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes |
+| `logs` | Teeworlds 0.7, Tribes 2 | follows the container's stdout via the Docker socket proxy, `join_rx` / `leave_rx` regexes; for servers whose leave line has only an address (Unreal Tournament 3), `open_rx` and `leave_rx` use a `key` group and joins are paired with the connection that opened |
 | `file` | OpenRCT2, Unturned | tails the newest log file in `log_dir` (files ending in `log_ext`, default `.txt`; a truncated file counts as a server restart), `join_rx` / `leave_rx` regexes |
 
 Bots are filtered out, and LAN players showing ping 0 are still counted as humans.
