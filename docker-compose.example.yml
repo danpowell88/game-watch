@@ -5,6 +5,7 @@ services:
     image: tecnativa/docker-socket-proxy:latest
     environment:
       CONTAINERS: 1   # read container state + logs
+      EVENTS: 1       # container start/stop events (the proxy's default)
       POST: 0         # no write calls at all
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -21,8 +22,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     volumes:
-      - ./data:/data                  # servers.json (config) + sessions.csv (log)
+      - ./data:/data                  # servers.json (config) + sessions.csv (log) + state.json
       - /etc/localtime:/etc/localtime:ro  # the image has no tzdata, so take the host's time zone
+      - /sys/fs/cgroup:/host/cgroup:ro    # optional: CPU/memory per container without Docker API calls
       # for "file" mode servers, mount their log folders read-only, e.g.:
       # - /path/to/openrct2/serverlogs:/logs/openrct2-rct1:ro
     networks: [gamewatch, games]      # "games" = the network/VLAN your game servers are on

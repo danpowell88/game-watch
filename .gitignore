@@ -1,4 +1,6 @@
 servers.json
 sessions.csv
+state.json
+state.json.tmp
 *.env
 __pycache__/

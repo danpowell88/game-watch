@@ -5,7 +5,7 @@ plus server down/up alerts, a sessions.csv usage log and a Prometheus /metrics e
 Query-based servers are polled over their own UDP query protocols. Servers whose
 query protocol has no player names (Teeworlds 0.7, OpenRCT2, CS2D) are followed
 through their container logs via a read-only docker-socket-proxy."""
-import csv, json, os, re, socket, struct, threading, time, urllib.parse, urllib.request
+import csv, json, os, re, signal, socket, struct, threading, time, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +22,14 @@ DATA = os.environ.get("DATA_DIR", "/data")
 PUBLIC = os.environ.get("PUBLIC_HOST", "")  # address players connect to, shown in join alerts
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9105"))  # Prometheus endpoint, 0 = off
 STATS_EVERY = int(os.environ.get("CONTAINER_STATS_SECONDS", "60"))  # per-container CPU/RAM, 0 = off
+# CPU and memory come straight from the kernel's cgroup files when the host's /sys/fs/cgroup is mounted here
+# (read-only). Then the Docker API is only asked for network counters, and only this often (0 = never).
+CGROUP = os.environ.get("CGROUP_DIR", "/host/cgroup/docker")
+NET_STATS_EVERY = int(os.environ.get("NET_STATS_SECONDS", "300"))
+# who is connected and how far each log has been read is saved here, so a restart of game-watch loses nothing
+STATE_SAVE = int(os.environ.get("STATE_SAVE_SECONDS", "300"))        # at most this long between saves
+STATE_MAX_AGE = int(os.environ.get("STATE_MAX_AGE_SECONDS", "43200"))  # a saved state older than this is ignored
+RESUME_QUIET = int(os.environ.get("RESUME_QUIET_SECONDS", "600"))    # after a longer gap, catch up without alerts
 
 # The image has no time zone database, so a TZ=Region/City variable (Unraid adds one) silently means UTC.
 # Use the mounted /etc/localtime instead.
@@ -325,6 +333,27 @@ def docker_running(container):
         return False
 
 
+def docker_running_set():
+    """Names of all running containers: one call for the whole cycle instead of one inspect per server."""
+    return {n.lstrip("/") for c in json.loads(docker_get("/containers/json")) for n in c.get("Names", [])}
+
+
+def docker_events(since, until):
+    """Container start/die events between two times: {container name: [(action, unix time), ...]}."""
+    flt = urllib.parse.quote(json.dumps({"type": ["container"], "event": ["start", "die"]}))
+    raw = docker_get(f"/events?since={int(since)}&until={int(until) + 1}&filters={flt}")
+    out = {}
+    for line in raw.decode("utf-8", "replace").splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        name = ((e.get("Actor") or {}).get("Attributes") or {}).get("name")
+        if name:
+            out.setdefault(name, []).append((e.get("Action") or e.get("status") or "", int(e.get("time") or 0)))
+    return out
+
+
 def docker_logs_since(container, since):
     raw = docker_get(f"/containers/{container}/logs?stdout=1&stderr=1&timestamps=1&since={since}")
     out, i = [], 0
@@ -346,6 +375,61 @@ SESS = os.path.join(DATA, "sessions.csv")
 
 
 TOTALS = {}  # (server, player) -> [seconds, sessions], seeded from sessions.csv
+
+STATE_FILE = os.path.join(DATA, "state.json")
+PERSIST = ("players", "log_since", "log_file", "log_pos", "pending_keys", "keys")
+RESUME = {"saved_at": None, "quiet": False}   # set by load_state(); "quiet" = catch up without alerts
+_saved = {"sig": None, "at": 0.0}
+
+
+def _signature():
+    return json.dumps({n: [sorted(s.get("players", {})), s.get("keys", {}), s.get("pending_keys", [])]
+                       for n, s in state.items()}, sort_keys=True)
+
+
+def save_state(force=False):
+    """Written when somebody joins or leaves, and otherwise every STATE_SAVE seconds (log positions)."""
+    now = time.time()
+    try:
+        sig = _signature()
+        if not force and sig == _saved["sig"] and now - _saved["at"] < STATE_SAVE:
+            return
+        data = {"saved_at": now, "servers": {n: {k: s[k] for k in PERSIST if k in s} for n, s in state.items()}}
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, STATE_FILE)
+        _saved["sig"], _saved["at"] = sig, now
+    except (OSError, RuntimeError, TypeError, ValueError) as e:
+        log("could not save state:", type(e).__name__)
+
+
+def load_state():
+    """Restore who was connected and the log positions from the last run."""
+    try:
+        with open(STATE_FILE) as f:
+            data = json.load(f)
+        saved_at = float(data["saved_at"])
+        servers = data["servers"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    age = time.time() - saved_at
+    if age < 0 or age > STATE_MAX_AGE:
+        log(f"saved state is {age / 3600:.1f} h old: ignored")
+        return
+    n = 0
+    for name, saved in servers.items():
+        st = state.get(name)
+        if st is None or not isinstance(saved, dict):
+            continue
+        for k in PERSIST:
+            if k in saved:
+                st[k] = saved[k]
+        st["players"] = {p: float(t) for p, t in (st.get("players") or {}).items()}
+        n += len(st["players"])
+    RESUME["saved_at"], RESUME["quiet"] = saved_at, age > RESUME_QUIET
+    log(f"restored state saved {age / 60:.1f} min ago: {n} player(s) were on"
+        + (" (catching up without alerts)" if RESUME["quiet"] else ""))
 
 
 def load_totals():
@@ -385,6 +469,12 @@ def apply(srv, humans, first):
             log("join", srv["name"], p)
     for p in sorted(left):
         start = st["players"].pop(p)
+        if first and RESUME["quiet"] and RESUME["saved_at"]:
+            # left while game-watch was not running: the session ends when they were last seen, no alert
+            end = max(RESUME["saved_at"], start)
+            record_session(srv["name"], p, start, end)
+            log("leave (while not running)", srv["name"], p, round((end - start) / 60))
+            continue
         record_session(srv["name"], p, start, now)
         mins = round((now - start) / 60)
         telegram(f"👋 {p} left {srv['name']} after {mins} min ({len(humans)} on)")
@@ -470,7 +560,7 @@ def poll_file(srv, first):
         if st.get("log_file") is not None:
             apply(srv, set(), first)
         st["log_file"] = newest
-        st["log_pos"] = os.path.getsize(newest) if first else 0
+        st["log_pos"] = os.path.getsize(newest) if (first and RESUME["saved_at"] is None) else 0
     with open(newest, "r", encoding="utf-8", errors="replace") as f:
         f.seek(st["log_pos"])
         lines = f.read().splitlines()
@@ -536,10 +626,49 @@ def container_stat(c):
             sum(n.get("rx_bytes", 0) for n in nets), sum(n.get("tx_bytes", 0) for n in nets))
 
 
+def host_memory():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def cgroup_stat(cid):
+    """(cpu seconds, working-set bytes, limit bytes) from the container's cgroup v2 files: no Docker API call."""
+    base = os.path.join(CGROUP, cid)
+    cpu = 0.0
+    with open(os.path.join(base, "cpu.stat")) as f:
+        for line in f:
+            if line.startswith("usage_usec "):
+                cpu = int(line.split()[1]) / 1e6
+                break
+    with open(os.path.join(base, "memory.current")) as f:
+        cur = int(f.read())
+    inactive = 0
+    with open(os.path.join(base, "memory.stat")) as f:
+        for line in f:
+            if line.startswith("inactive_file "):
+                inactive = int(line.split()[1])
+                break
+    with open(os.path.join(base, "memory.max")) as f:
+        lim = f.read().strip()
+    return cpu, max(cur - inactive, 0), (host_memory() if lim == "max" else int(lim))
+
+
 def stats_loop():
-    """CPU / memory / network of every running container, read through the Docker socket proxy."""
+    """CPU / memory / network of every running container.
+    With the host's cgroup tree mounted, CPU and memory are read from files every STATS_EVERY seconds and the
+    Docker API is only used for the network counters, every NET_STATS_EVERY seconds. Without the mount,
+    everything comes from the Docker API every STATS_EVERY seconds (the old behaviour)."""
     global CONTAINERS
     pool = ThreadPoolExecutor(8)
+    use_cg = os.path.isdir(CGROUP)
+    log("container stats:", "cgroup files + network every %d s" % NET_STATS_EVERY if use_cg else "Docker API")
+    net, last_net = {}, 0.0
 
     def one(c):
         try:
@@ -549,7 +678,24 @@ def stats_loop():
     while True:
         t0 = time.time()
         try:
-            CONTAINERS = [r for r in pool.map(one, json.loads(docker_get("/containers/json"))) if r]
+            cs = json.loads(docker_get("/containers/json"))
+            if not use_cg:
+                CONTAINERS = [r for r in pool.map(one, cs) if r]
+            else:
+                if NET_STATS_EVERY and t0 - last_net >= NET_STATS_EVERY:
+                    net = {r[0]: (r[5], r[6]) for r in pool.map(one, cs) if r}
+                    last_net = t0
+                rows = []
+                for c in cs:
+                    name = c["Names"][0].lstrip("/")
+                    try:
+                        cpu, mem, lim = cgroup_stat(c["Id"])
+                    except (OSError, ValueError):
+                        continue
+                    nets = c["NetworkSettings"]["Networks"]
+                    rx, tx = net.get(name, (None, None))
+                    rows.append((name, sorted(nets)[0] if nets else "", cpu, mem, lim, rx, tx))
+                CONTAINERS = rows
         except Exception as e:
             log("container stats failed:", type(e).__name__)
         time.sleep(max(5, STATS_EVERY - (time.time() - t0)))
@@ -599,8 +745,10 @@ def render_metrics():
     metric("container_cpu_usage_seconds_total", "counter", "CPU time used by the container", [(lab(c), round(c[2], 3)) for c in cs])
     metric("container_memory_working_set_bytes", "gauge", "Memory in use (without reclaimable file cache)", [(lab(c), c[3]) for c in cs])
     metric("container_spec_memory_limit_bytes", "gauge", "Memory limit", [(lab(c), c[4]) for c in cs])
-    metric("container_network_receive_bytes_total", "counter", "Bytes received", [(lab(c), c[5]) for c in cs])
-    metric("container_network_transmit_bytes_total", "counter", "Bytes sent", [(lab(c), c[6]) for c in cs])
+    metric("container_network_receive_bytes_total", "counter", "Bytes received",
+           [(lab(c), c[5]) for c in cs if c[5] is not None])
+    metric("container_network_transmit_bytes_total", "counter", "Bytes sent",
+           [(lab(c), c[6]) for c in cs if c[6] is not None])
     return ("\n".join(out) + "\n").encode()
 
 
@@ -635,23 +783,56 @@ def start_metrics():
     log(f"metrics on :{METRICS_PORT}/metrics")
 
 
+def on_term(signum, frame):
+    save_state(force=True)
+    log("stopping (state saved)")
+    os._exit(0)
+
+
 def main():
     for s in SERVERS:
         state[s["name"]] = {"online": True, "fails": 0, "players": {}, "log_since": None}
     names = ", ".join(s["name"] for s in SERVERS)
     log("watching:", names)
+    load_state()
+    signal.signal(signal.SIGTERM, on_term)
     start_metrics()
-    first = True
+    # After a short restart, carry on as if nothing happened (joins and leaves since the save are announced).
+    # After a long gap, or with no saved state, the first cycle only takes stock.
+    first = RESUME["saved_at"] is None or RESUME["quiet"]
     cycle = 0
+    ev_since = RESUME["saved_at"]     # container restarts are looked up from here on
+    use_events = True
     while True:
         t0 = time.time()
+        # one list call (and one events call) for all log-following servers
+        running, events = None, {}
+        try:
+            running = docker_running_set()
+            if use_events and ev_since is not None:
+                try:
+                    events = docker_events(ev_since, t0)
+                except Exception as e:
+                    use_events = False
+                    log("docker events not available, container restarts are not detected:", type(e).__name__)
+            ev_since = t0
+        except Exception as e:
+            log("docker list failed:", type(e).__name__)
         for srv in SERVERS:
             # optional per-server slower polling ("every": N polls), e.g. CS2D flood protection
             if not first and cycle % int(srv.get("every", 1)) != 0:
                 continue
             try:
                 if srv["mode"] in ("logs", "file"):
-                    ok = docker_running(srv["container"])
+                    ok = (srv["container"] in running) if running is not None else docker_running(srv["container"])
+                    starts = [t for a, t in events.get(srv["container"], []) if a == "start"]
+                    if starts or (not ok and state[srv["name"]]["players"]):
+                        # the server restarted or stopped: whoever was on is gone
+                        apply(srv, set(), first)
+                        state[srv["name"]].pop("pending_keys", None)
+                        state[srv["name"]].pop("keys", None)
+                        if starts and srv["mode"] == "logs":
+                            state[srv["name"]]["log_since"] = max(starts)   # only read the new run's lines
                     if ok:
                         (poll_logs if srv["mode"] == "logs" else poll_file)(srv, first)
                     mark(srv, ok)
@@ -664,8 +845,11 @@ def main():
                     mark(srv, False)
                 log("poll error", srv["name"], type(e).__name__, str(e)[:120])
         LAST_CYCLE[:] = [time.time(), time.time() - t0]
+        if first:
+            RESUME["quiet"] = False
         first = False
         cycle += 1
+        save_state()
         time.sleep(POLL)
 
 

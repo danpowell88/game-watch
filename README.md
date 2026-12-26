@@ -23,9 +23,17 @@ Image: `ghcr.io/danpowell88/game-watch:latest`, built by GitHub Actions on every
 Bots are filtered out, and LAN players showing ping 0 are still counted as humans.
 A server counts as down after `DOWN_AFTER_FAILS` consecutive failed polls. For the first `STARTUP_GRACE_SECONDS` after game-watch starts, failures are not counted, so a host reboot (game servers still starting) doesn't send a burst of down alerts.
 
+Who is connected, and how far each log has been read, is saved to `state.json` in `/data`: at once when
+somebody joins or leaves, otherwise every `STATE_SAVE_SECONDS`, and when the container is stopped. After a
+restart game-watch carries on from there, so joins and leaves that happened in between are still announced
+and nobody already on a log-followed server is forgotten. After a gap longer than `RESUME_QUIET_SECONDS` it
+catches up without alerts and ends the sessions of players who left at the time of the last save. A saved
+state older than `STATE_MAX_AGE_SECONDS` is ignored. When the container of a `logs` / `file` server restarts
+or stops, its players are counted as gone.
+
 ## Configuration
 
-Mount a folder at `/data` containing `servers.json`; `sessions.csv` is written there.
+Mount a folder at `/data` containing `servers.json`; `sessions.csv` and `state.json` are written there.
 Copy `servers.example.json` to start. Each entry needs `name`, `mode` and `public_port`
 (the port shown in alerts), plus `host`/`port` for query modes or `container`/`log_dir` for log modes.
 Optional `"every": N` polls that server only every Nth cycle.
@@ -38,13 +46,18 @@ Optional `"every": N` polls that server only every Nth cycle.
 | `POLL_SECONDS` | 30 | poll interval |
 | `DOWN_AFTER_FAILS` | 4 | failed polls before a down alert |
 | `STARTUP_GRACE_SECONDS` | 600 | after start-up, ignore failed polls for this long |
-| `DOCKER_PROXY` | `http://gamewatch-proxy:2375` | read-only Docker API (for `logs` mode and running checks) |
+| `DOCKER_PROXY` | `http://gamewatch-proxy:2375` | read-only Docker API: one container list and one events call per poll cycle, plus the logs of `logs`-mode servers |
 | `DATA_DIR` | `/data` | config + session log folder |
 | `METRICS_PORT` | 9105 | Prometheus `/metrics` port (0 = off) |
-| `CONTAINER_STATS_SECONDS` | 60 | how often to read per-container CPU/RAM/network through the Docker proxy (0 = off) |
+| `CONTAINER_STATS_SECONDS` | 60 | how often per-container CPU and memory are read (0 = off) |
+| `CGROUP_DIR` | `/host/cgroup/docker` | where the host's cgroup v2 tree for Docker is mounted (read-only). If it exists, CPU and memory are read from its files and the Docker API is not asked for them |
+| `NET_STATS_SECONDS` | 300 | with the cgroup mount: how often the network counters are read through the Docker API (0 = never). Without the mount everything comes from the API every `CONTAINER_STATS_SECONDS` |
+| `STATE_SAVE_SECONDS` | 300 | longest time between two saves of `state.json` |
+| `STATE_MAX_AGE_SECONDS` | 43200 | a saved state older than this is ignored at start-up |
+| `RESUME_QUIET_SECONDS` | 600 | after a longer gap than this, catch up without join/leave alerts |
 
 See `docker-compose.example.yml` for a full deployment with the socket proxy.
-Keep `servers.json`, `sessions.csv` and the Telegram env file out of git (see `.gitignore`).
+Keep `servers.json`, `sessions.csv`, `state.json` and the Telegram env file out of git (see `.gitignore`).
 
 ## Metrics (Grafana)
 
