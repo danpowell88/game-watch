@@ -37,6 +37,9 @@ Mount a folder at `/data` containing `servers.json`; `sessions.csv` and `state.j
 Copy `servers.example.json` to start. Each entry needs `name`, `mode` and `public_port`
 (the port shown in alerts), plus `host`/`port` for query modes or `container`/`log_dir` for log modes.
 Optional `"every": N` polls that server only every Nth cycle.
+Optional `"mute": ["Name", "Scanner.*"]` (regular expressions, whole name, any case) sends no join/leave alerts for
+those names. Names whose last `MUTE_AFTER_VISITS` (default 3, 0 = off) visits within a day were all shorter than
+`MUTE_VISIT_MINUTES` (default 4) are muted automatically. Muted visits are still logged and kept in `sessions.csv`.
 
 | env | default | |
 |---|---|---|

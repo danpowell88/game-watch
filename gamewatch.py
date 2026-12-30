@@ -14,6 +14,8 @@ POLL = int(os.environ.get("POLL_SECONDS", "30"))
 DOWN_AFTER = int(os.environ.get("DOWN_AFTER_FAILS", "4"))
 # no down alerts for this long after game-watch starts (servers are still booting after a host reboot)
 STARTUP_GRACE = int(os.environ.get("STARTUP_GRACE_SECONDS", "600"))
+MUTE_VISITS = int(os.environ.get("MUTE_AFTER_VISITS", "3"))       # this many short visits in a day = scanner, 0 = off
+MUTE_MINUTES = float(os.environ.get("MUTE_VISIT_MINUTES", "4"))   # a visit shorter than this counts as short
 STARTED = time.time()
 TG_TOKEN = os.environ["TG_TOKEN"]
 TG_CHAT = os.environ["TG_CHAT"]
@@ -457,6 +459,39 @@ def record_session(server, player, start, end):
                     datetime.fromtimestamp(end).isoformat(timespec="seconds"), round((end - start) / 60, 1)])
 
 
+RECENT = {}  # (server, player) -> [(end, minutes), ...] of the last day, seeded from sessions.csv
+
+
+def remember_visit(server, player, end, minutes):
+    visits = RECENT.setdefault((server, player), [])
+    visits.append((end, minutes))
+    del visits[:-MUTE_VISITS or None]
+
+
+def load_recent():
+    if not MUTE_VISITS or not os.path.exists(SESS):
+        return
+    try:
+        with open(SESS, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                end = datetime.fromisoformat(r["left"]).timestamp()
+                if time.time() - end < 86400:
+                    remember_visit(r["server"], r["player"], end, float(r["minutes"]))
+    except Exception as e:
+        log("could not read recent sessions:", type(e).__name__)
+
+
+def muted(srv, player):
+    """No join/leave alerts for scanners and test clients: names matching a "mute" pattern of the server, and
+    names whose last MUTE_VISITS visits within a day were all shorter than MUTE_MINUTES."""
+    if any(re.fullmatch(p, player, re.I) for p in srv.get("mute", [])):
+        return True
+    if not MUTE_VISITS:
+        return False
+    visits = [m for end, m in RECENT.get((srv["name"], player), []) if time.time() - end < 86400]
+    return len(visits) >= MUTE_VISITS and max(visits) < MUTE_MINUTES
+
+
 def apply(srv, humans, first):
     st = state[srv["name"]]
     now = time.time()
@@ -465,8 +500,10 @@ def apply(srv, humans, first):
     for p in sorted(joined):
         st["players"][p] = now
         if not first:
-            telegram(f"🎮 {p} joined {srv['name']} ({len(humans)} on) — {PUBLIC}:{srv['public_port']}")
-            log("join", srv["name"], p)
+            quiet = muted(srv, p)
+            if not quiet:
+                telegram(f"🎮 {p} joined {srv['name']} ({len(humans)} on) — {PUBLIC}:{srv['public_port']}")
+            log("join", srv["name"], p, "(muted)" if quiet else "")
     for p in sorted(left):
         start = st["players"].pop(p)
         if first and RESUME["quiet"] and RESUME["saved_at"]:
@@ -475,10 +512,13 @@ def apply(srv, humans, first):
             record_session(srv["name"], p, start, end)
             log("leave (while not running)", srv["name"], p, round((end - start) / 60))
             continue
+        quiet = muted(srv, p)
         record_session(srv["name"], p, start, now)
+        remember_visit(srv["name"], p, now, (now - start) / 60)
         mins = round((now - start) / 60)
-        telegram(f"👋 {p} left {srv['name']} after {mins} min ({len(humans)} on)")
-        log("leave", srv["name"], p, mins)
+        if not quiet:
+            telegram(f"👋 {p} left {srv['name']} after {mins} min ({len(humans)} on)")
+        log("leave", srv["name"], p, mins, "(muted)" if quiet else "")
 
 
 def mark(srv, ok):
@@ -795,6 +835,7 @@ def main():
     names = ", ".join(s["name"] for s in SERVERS)
     log("watching:", names)
     load_state()
+    load_recent()
     signal.signal(signal.SIGTERM, on_term)
     start_metrics()
     # After a short restart, carry on as if nothing happened (joins and leaves since the save are announced).
